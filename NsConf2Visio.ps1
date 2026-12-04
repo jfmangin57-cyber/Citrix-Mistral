@@ -73,13 +73,20 @@
 .PARAMETER PdfOnly
     Create only the PDF, no .vsdx. Implied when -OutputPath ends with .pdf.
 
+.PARAMETER Video
+    Also create an MP4 video: an animated guided tour of the diagram. A 16:9 camera starts on the full
+    page, then moves between the boxes of the main traffic path (CS vserver > policy > LB vserver >
+    service / group > back-end server, plus the backup vserver) and zooms out at the end. Needs ffmpeg
+    in PATH and Windows (frames are drawn with System.Drawing); without them a warning is written and
+    the other outputs are still created. An -OutputPath ending in .mp4 means video only.
+
 .PARAMETER Gui
     Open the graphical interface (Windows only). ConfPath is optional in this mode (use the Browse
     button). In the GUI: click a vserver to create its diagram - a CS vserver gives CS -> policies ->
     LB -> services -> servers, an LB vserver is drawn directly. Several vservers can be selected and
     drawn into one diagram, or into one file each. -OutputPath (a folder) and -LbDetails preset the
     output folder and the "LB details" tick box. All the format / behaviour tick boxes start UNTICKED
-    ("create on click", "Create Visio file", "Create PDF", "Open after creation"); -Pdf pre-ticks both
+    ("create on click", "Create Visio file", "Create PDF", "Create video", "Open after creation"); -Pdf pre-ticks both
     formats and -PdfOnly pre-ticks PDF only.
 
 .PARAMETER Title
@@ -105,6 +112,10 @@
 .EXAMPLE
     # Visio file + PDF
     .\NsConf2Visio.ps1 .\ns.conf -Pdf
+
+.EXAMPLE
+    # animated tour of the topology as MP4 (needs ffmpeg in PATH)
+    .\NsConf2Visio.ps1 .\ns.conf -Video
 
 .EXAMPLE
     # PDF only, one load balancer
@@ -145,6 +156,7 @@ param(
     [switch]$LbDetails,
     [switch]$Pdf,
     [switch]$PdfOnly,
+    [switch]$Video,
     [Parameter(ParameterSetName = 'Gui', Mandatory = $true)][switch]$Gui,
     [string]$Title = 'Citrix NetScaler - Content Switching topology'
 )
@@ -2209,7 +2221,7 @@ function Invoke-DiagramBuild {
     # (if a target is locked, e.g. still open in Visio / a PDF viewer, a time-stamped name is used instead)
     param([string[]]$CsFilter, [bool]$IncludeAll, [string[]]$LbFilter, [bool]$SkipCs,
         [string]$DiagramTitle, [string]$OutFile, [bool]$Details, [bool]$MakeVsdx = $true, [bool]$MakePdf = $false,
-        [string[]]$GwFilter = @(), [bool]$IncludeAllGw = $false)
+        [string[]]$GwFilter = @(), [bool]$IncludeAllGw = $false, [bool]$MakeVideo = $false)
     $script:LbDetails = $Details
     $null = New-Graph -CsFilter $CsFilter -IncludeAll $IncludeAll -LbFilter $LbFilter -SkipCs $SkipCs -GwFilter $GwFilter -IncludeAllGw $IncludeAllGw
     if ($script:G.Nodes.Count -eq 0) { throw 'Nothing to draw.' }
@@ -2226,6 +2238,11 @@ function Invoke-DiagramBuild {
         $pdfPath = [System.IO.Path]::ChangeExtension($OutFile, '.pdf')
         $files.Add((Write-WithLockFallback $pdfPath {
                     param($target) $null = Write-DiagramPdf -Path $target -Layout $layout -DiagramTitle $DiagramTitle -ConfName $script:ConfName }))
+    }
+    if ($MakeVideo) {
+        $videoPath = [System.IO.Path]::ChangeExtension($OutFile, '.mp4')
+        $file = Write-DiagramVideo -Path $videoPath -Layout $layout -DiagramTitle $DiagramTitle -ConfName $script:ConfName
+        if ($file) { $files.Add($file) }
     }
     return , $files.ToArray()
 }
@@ -2244,6 +2261,338 @@ function Write-WithLockFallback {
         & $Writer $target
     }
     return $target
+}
+
+# =========================================================================== #
+# 5 bis. Video (animated guided tour, needs Windows + ffmpeg)
+# =========================================================================== #
+
+function Get-VidColor {
+    param([string]$Hex)
+    return [System.Drawing.ColorTranslator]::FromHtml($Hex)
+}
+
+function Get-VidEnum {
+    # enum value by name: Write-DiagramVideo needs it because PowerShell folds constant member reads
+    # like [System.Drawing.FontStyle]::Bold at compile time, which would start GDI+ and crash on Linux
+    param([Type]$T, [string]$Name)
+    return [Enum]::Parse($T, $Name)
+}
+
+function Get-VidClampRect {
+    # 16:9 camera window: fixes the aspect ratio, then clamps the rectangle inside the page
+    param([double]$X, [double]$Y, [double]$W, [double]$H, [double]$PageW, [double]$PageH, [double]$Ar)
+    $W = [Math]::Min($W, $PageW); $H = [Math]::Min($H, $PageH)
+    if ($H * $Ar -le $W) { $W = $H * $Ar } else { $H = $W / $Ar }
+    $X = [Math]::Max(0.0, [Math]::Min($X, $PageW - $W))
+    $Y = [Math]::Max(0.0, [Math]::Min($Y, $PageH - $H))
+    return , @($X, $Y, $W, $H)
+}
+
+function Get-VidFocusRect {
+    # camera window centred on a node (node size padded, never narrower than 3.4 inches)
+    param([double]$X, [double]$Y, [double]$W, [double]$H, [double]$PageW, [double]$PageH, [double]$Ar)
+    $fw = [Math]::Max($W, $H) * $Ar * 1.55
+    if ($fw -lt 3.4) { $fw = 3.4 }
+    return (Get-VidClampRect ($X + $W / 2 - $fw / 2) ($Y + $H / 2 - $fw / $Ar / 2) $fw ($fw / $Ar) $PageW $PageH $Ar)
+}
+
+function Get-VideoTourStops {
+    # node ids the camera visits: main traffic path of the first CS / Gateway vserver, then its backup
+    param($Layout)
+    $nodes = $script:G.Nodes
+    $pos = $Layout.Pos
+    $rank = { param($Id) @([double]$pos[$Id].Y, [double]$pos[$Id].X) }
+    $start = $null
+    foreach ($id in @($nodes.Keys)) {
+        if ($nodes[$id].Col -ne $COL_CS) { continue }
+        if ($null -eq $start) { $start = $id; continue }
+        $a = & $rank $id; $b = & $rank $start
+        if ($a[0] -lt $b[0] -or ($a[0] -eq $b[0] -and $a[1] -lt $b[1])) { $start = $id }
+    }
+    if (-not $start) { return @() }
+    $stops = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $cur = $start
+    while ($cur -and $stops.Count -lt 8 -and -not $seen.ContainsKey($cur)) {
+        $seen[$cur] = $true
+        $stops.Add($cur)
+        $next = $null
+        foreach ($s in @($script:G.Succ[$cur])) {
+            if ($nodes[$s].Col -ne ($nodes[$cur].Col + 1)) { continue }
+            if (-not $next) { $next = $s; continue }
+            $a = & $rank $s; $b = & $rank $next
+            if ($a[0] -lt $b[0] -or ($a[0] -eq $b[0] -and $a[1] -lt $b[1])) { $next = $s }
+        }
+        $cur = $next
+    }
+    foreach ($s in @($stops.ToArray())) {
+        $bk = [string]$script:G.Attach[$s]
+        if ($bk -and -not $seen.ContainsKey($bk) -and $nodes.Contains($bk) -and $pos.Contains($bk)) {
+            $stops.Add($bk); break
+        }
+    }
+    return $stops.ToArray()
+}
+
+function Add-VidPolyline {
+    # one route: stroked polyline with a filled arrow head (same geometry as Add-PdfPolyline)
+    param($Gfx, $Pts, [double]$Scale, [string]$ColorHex, [bool]$Dashed)
+    $n = $Pts.Count
+    if ($n -lt 2) { return }
+    $ptsArr = New-Object 'System.Drawing.PointF[]' $n
+    for ($i = 0; $i -lt $n; $i++) {
+        $ptsArr[$i] = [System.Drawing.PointF]::new([float]([double]$Pts[$i][0] * $Scale), [float]([double]$Pts[$i][1] * $Scale))
+    }
+    $col = Get-VidColor $ColorHex
+    $pen = New-Object System.Drawing.Pen($col, [float](1.0 * $Scale / 72.0))
+    if ($Dashed) { $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash }
+    $Gfx.DrawLines($pen, $ptsArr)
+    $pen.Dispose()
+    $dx = $ptsArr[$n - 1].X - $ptsArr[$n - 2].X; $dy = $ptsArr[$n - 1].Y - $ptsArr[$n - 2].Y
+    $len = [Math]::Sqrt($dx * $dx + $dy * $dy)
+    if ($len -lt 0.01) { return }
+    $ux = $dx / $len; $uy = $dy / $len
+    $head = [Math]::Min(7.0 * $Scale / 72.0, $len)
+    $bx = $ptsArr[$n - 1].X - $ux * $head; $by = $ptsArr[$n - 1].Y - $uy * $head
+    $qx = -$uy * 3.2 * $Scale / 72.0; $qy = $ux * 3.2 * $Scale / 72.0
+    $tri = New-Object 'System.Drawing.PointF[]' 3
+    $tri[0] = [System.Drawing.PointF]::new([float]$ptsArr[$n - 1].X, [float]$ptsArr[$n - 1].Y)
+    $tri[1] = [System.Drawing.PointF]::new([float]($bx + $qx), [float]($by + $qy))
+    $tri[2] = [System.Drawing.PointF]::new([float]($bx - $qx), [float]($by - $qy))
+    $brush = New-Object System.Drawing.SolidBrush($col)
+    $Gfx.FillPolygon($brush, $tri)
+    $brush.Dispose()
+}
+
+function Add-VidText {
+    # one line of text (baseline in pixels), centred ('c') or left ('l'), truncated to fit $MaxW
+    param($Gfx, [string]$Text, [double]$X, [double]$BaselineY, [double]$SizePt, [bool]$Bold,
+        [string]$ColorHex, [double]$MaxW, [double]$Scale, $SfC, $SfL, [string]$Align)
+    if (-not $Text) { return }
+    $style = [System.Drawing.FontStyle]::Regular
+    if ($Bold) { $style = [System.Drawing.FontStyle]::Bold }
+    $fontName = 'Arial'          # variable: stops PowerShell from folding the ctor at compile time
+    $font = [System.Drawing.Font]::new($fontName, [float]($SizePt * $Scale / 72.0), $style, [System.Drawing.GraphicsUnit]::Pixel)
+    if ($MaxW -gt 0) {
+        while ($Text.Length -gt 2 -and $Gfx.MeasureString($Text, $font).Width -gt $MaxW) {
+            $Text = $Text.Substring(0, $Text.Length - 2) + $Ellipsis
+        }
+    }
+    $h = [double]$font.Height
+    $brush = New-Object System.Drawing.SolidBrush((Get-VidColor $ColorHex))
+    if ($Align -eq 'l') {
+        $rect = [System.Drawing.RectangleF]::new([float]$X, [float]($BaselineY - 1.2 * $h), [float][Math]::Max($MaxW, 4 * $h), [float](1.7 * $h))
+        $Gfx.DrawString($Text, $font, $brush, $rect, $SfL)
+    }
+    else {
+        $w = [Math]::Max($MaxW, $Gfx.MeasureString($Text, $font).Width)
+        $rect = [System.Drawing.RectangleF]::new([float]($X - $w / 2), [float]($BaselineY - 1.2 * $h), [float]$w, [float](1.7 * $h))
+        $Gfx.DrawString($Text, $font, $brush, $rect, $SfC)
+    }
+    $brush.Dispose(); $font.Dispose()
+}
+
+function Add-VidBox {
+    # one node box: rounded rectangle, centred title, detail lines (same metrics as Write-DiagramPdf)
+    param($Gfx, $Node, $P, [double]$Scale, $SfC)
+    $px = $Scale / 72.0
+    $st = Get-NodeStyle $Node
+    $x = [double]$P.X * $Scale; $y = [double]$P.Y * $Scale
+    $w = [double]$P.W * $Scale; $h = [double]$P.H * $Scale
+    $r = 4.3 * $px
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = 2 * $r
+    [void]$path.AddArc([float]$x, [float]$y, [float]$d, [float]$d, 180, 90)
+    [void]$path.AddArc([float]($x + $w - $d), [float]$y, [float]$d, [float]$d, 270, 90)
+    [void]$path.AddArc([float]($x + $w - $d), [float]($y + $h - $d), [float]$d, [float]$d, 0, 90)
+    [void]$path.AddArc([float]$x, [float]($y + $h - $d), [float]$d, [float]$d, 90, 90)
+    [void]$path.CloseFigure()
+    $fill = New-Object System.Drawing.SolidBrush((Get-VidColor $st.Fill))
+    $Gfx.FillPath($fill, $path)
+    $pen = New-Object System.Drawing.Pen((Get-VidColor $st.Line), [float](1.25 * $px))
+    if ($st.Dashed) { $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash }
+    $Gfx.DrawPath($pen, $path)
+    $pen.Dispose(); $fill.Dispose(); $path.Dispose()
+
+    $lines = @($st.Lines)
+    $blockH = 12.0 + 9.8 * $lines.Count
+    $cx = $x + $w / 2
+    $maxW = [Math]::Max(8 * $px, $w - 8 * $px)
+    Add-VidText $Gfx ([string]$Node.Title) $cx ($y + $h / 2 - $blockH * $px / 2 + 10.3 * $px) 10 $true $st.TextColor $maxW $Scale $SfC $null 'c'
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        Add-VidText $Gfx ([string]$lines[$i]) $cx ($y + $h / 2 - $blockH * $px / 2 + (20.3 + 9.8 * $i) * $px) 8 $false $st.TextColor $maxW $Scale $SfC $null 'c'
+    }
+}
+
+function Write-DiagramVideo {
+    # animated 16:9 guided tour: the page is drawn once with System.Drawing, a camera crops it into
+    # 1280x720 frames piped to ffmpeg ; returns the video path, or $null when not possible
+    param([string]$Path, $Layout, [string]$DiagramTitle, [string]$ConfName)
+
+    if (-not ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)) {
+        Write-Warning 'Video needs Windows (frames are drawn with System.Drawing) - no video created.'
+        return $null
+    }
+    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+        Write-Warning 'ffmpeg was not found in PATH - no video created (https://ffmpeg.org).'
+        return $null
+    }
+    try { $null = Add-Type -AssemblyName System.Drawing } catch {
+        Write-Warning "System.Drawing is not available - no video created ($($_.Exception.Message))."
+        return $null
+    }
+
+    $stops = Get-VideoTourStops $Layout
+    if (-not $stops -or @($stops).Count -eq 0) { return $null }
+
+    $outW = 1280; $outH = 720; $fps = 30
+    $ar = $outW / [double]$outH
+    $pageW = [double]$Layout.PageW; $pageH = [double]$Layout.PageH
+    $pos = $Layout.Pos
+    $scale = [Math]::Floor([Math]::Min([Math]::Min(150.0, 8000.0 / $pageW), 8000.0 / $pageH))
+    if ($scale -lt 24) { $scale = 24 }
+    $px = $scale / 72.0
+
+    # ---- the page, drawn once (every frame is a crop of this bitmap) ----
+    $page = New-Object System.Drawing.Bitmap([int][Math]::Ceiling($pageW * $scale), [int][Math]::Ceiling($pageH * $scale))
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($page)
+        try {
+            $g.SmoothingMode = Get-VidEnum ([System.Drawing.Drawing2D.SmoothingMode]) 'AntiAlias'
+            $g.TextRenderingHint = Get-VidEnum ([System.Drawing.Text.TextRenderingHint]) 'AntiAlias'
+            $g.Clear([System.Drawing.Color]::White)
+            $alC = Get-VidEnum ([System.Drawing.StringAlignment]) 'Center'
+            $alN = Get-VidEnum ([System.Drawing.StringAlignment]) 'Near'
+            $noWrap = Get-VidEnum ([System.Drawing.StringFormatFlags]) 'NoWrap'
+            $sfC = [System.Drawing.StringFormat]::new()
+            $sfC.Alignment = $alC
+            $sfC.LineAlignment = $alC
+            $sfC.FormatFlags = $noWrap
+            $sfL = [System.Drawing.StringFormat]::new()
+            $sfL.Alignment = $alN
+            $sfL.LineAlignment = $alC
+            $sfL.FormatFlags = $noWrap
+
+            for ($ei = 0; $ei -lt $script:G.Edges.Count; $ei++) {
+                $col = '#7F7F7F'; if ($script:G.Edges[$ei].Dashed) { $col = '#C55A11' }
+                Add-VidPolyline $g $Layout.Routes[$ei].Pts $scale $col ([bool]$script:G.Edges[$ei].Dashed)
+            }
+            foreach ($key in @($script:G.Nodes.Keys)) {
+                Add-VidBox $g $script:G.Nodes[$key] $pos[$key] $scale $sfC
+            }
+
+            # title, source, column headers (same coordinates as Write-DiagramPdf, top-down)
+            Add-VidText $g $DiagramTitle (($MARGIN + 0.04) * $scale) ((0.425 * 72 + 5.2) * $px) 16 $true '#000000' (($pageW - 2 * $MARGIN) * $scale) $scale $sfC $sfL 'l'
+            Add-VidText $g ("Source: $ConfName") (($MARGIN + 0.04) * $scale) ((0.7 * 72 + 2.6) * $px) 8 $false '#595959' (($pageW - 2 * $MARGIN) * $scale) $scale $sfC $sfL 'l'
+            $heads = Get-ColumnHeaders
+            foreach ($i in $Layout.Used) {
+                Add-VidText $g $heads[$i] (($Layout.Xs[$i] + $Layout.ColW[$i] / 2) * $scale) ((($HEADER_H - 0.35 + 0.125) * 72 + 3.2) * $px) 10 $true '#404040' ($Layout.ColW[$i] * $scale) $scale $sfC $sfL 'c'
+            }
+        }
+        finally { $g.Dispose() }
+    }
+    catch {
+        $page.Dispose()
+        Write-Warning "Could not draw the page - no video created ($($_.Exception.Message))."
+        return $null
+    }
+
+    # ---- camera timeline: full page -> each stop (pan + dwell) -> full page ----
+    if ($pageW / $pageH -gt $ar) { $fw = $pageW; $fh = $pageW / $ar } else { $fh = $pageH; $fw = $pageH * $ar }
+    $pageRect = Get-VidClampRect (($pageW - $fw) / 2) (($pageH - $fh) / 2) $fw $fh $pageW $pageH $ar
+    $rects = New-Object System.Collections.Generic.List[object]
+    $rects.Add($pageRect)
+    foreach ($s in @($stops)) {
+        $p = $pos[$s]
+        $rects.Add((Get-VidFocusRect $p.X $p.Y $p.W $p.H $pageW $pageH $ar))
+    }
+    $rects.Add($pageRect)
+    $timeline = New-Object System.Collections.Generic.List[object]
+    for ($si = 0; $si -lt $rects.Count; $si++) {
+        if ($si -gt 0) {
+            $a = $rects[$si - 1]; $b = $rects[$si]
+            $dist = [Math]::Sqrt((($a[0] - $b[0]) * ($a[0] - $b[0])) + (($a[1] - $b[1]) * ($a[1] - $b[1]))) + [Math]::Abs($a[2] - $b[2])
+            $timeline.Add(@{ Dur = [Math]::Min(1.5, [Math]::Max(0.75, $dist / 6.0)); Kind = 'pan'; A = $a; B = $b })
+        }
+        $dwell = 1.7
+        if ($si -eq 0) { $dwell = 2.6 }
+        if ($si -eq $rects.Count - 1) { $dwell = 3.0 }
+        $timeline.Add(@{ Dur = $dwell; Kind = 'dwell'; A = $rects[$si]; B = $null })
+    }
+
+    # ---- ffmpeg: raw 1280x720 BGR frames on stdin (libx264 when available, mpeg4 otherwise) ----
+    $codec = @('-c:v', 'mpeg4', '-q:v', '5')
+    if ((& ffmpeg -hide_banner -encoders 2>$null) -match 'libx264') { $codec = @('-c:v', 'libx264', '-preset', 'medium', '-crf', '20') }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'ffmpeg'
+    $psi.Arguments = (@('-y', '-hide_banner', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
+            '-s', ('{0}x{1}' -f $outW, $outH), '-r', [string]$fps, '-i', '-') + $codec +
+        @('-pix_fmt', 'yuv420p', '-movflags', '+faststart', ('"{0}"' -f $Path)) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    $frameBmp = New-Object System.Drawing.Bitmap($outW, $outH)
+    $fg = [System.Drawing.Graphics]::FromImage($frameBmp)
+    $fg.InterpolationMode = Get-VidEnum ([System.Drawing.Drawing2D.InterpolationMode]) 'HighQualityBilinear'
+    $fg.PixelOffsetMode = Get-VidEnum ([System.Drawing.Drawing2D.PixelOffsetMode]) 'HighQuality'
+    $unitPx = Get-VidEnum ([System.Drawing.GraphicsUnit]) 'Pixel'
+    $lockRO = Get-VidEnum ([System.Drawing.Imaging.ImageLockMode]) 'ReadOnly'
+    $fmt24 = Get-VidEnum ([System.Drawing.Imaging.PixelFormat]) 'Format24bppRgb'
+    $frameBytes = New-Object byte[] ($outW * $outH * 3)
+    $nFrames = 0
+    $started = $false
+    try {
+        if (-not $proc.Start()) { throw 'ffmpeg could not be started.' }
+        $started = $true
+        foreach ($seg in $timeline) {
+            $n = [Math]::Max(1, [int][Math]::Round($seg.Dur * $fps))
+            for ($f = 0; $f -lt $n; $f++) {
+                $t = $f / [Math]::Max(1, $n - 1)
+                if ($seg.Kind -eq 'pan') {
+                    $e = $t * $t * (3.0 - 2.0 * $t)
+                    $cx = $seg.A[0] + ($seg.B[0] - $seg.A[0]) * $e
+                    $cy = $seg.A[1] + ($seg.B[1] - $seg.A[1]) * $e
+                    $cw = $seg.A[2] + ($seg.B[2] - $seg.A[2]) * $e
+                    $ch = $seg.A[3] + ($seg.B[3] - $seg.A[3]) * $e
+                }
+                else {
+                    $zoom = 1.0 - 0.04 * $t
+                    $cx = $seg.A[0] + $seg.A[2] / 2; $cy = $seg.A[1] + $seg.A[3] / 2
+                    $cw = $seg.A[2] * $zoom; $ch = $seg.A[3] * $zoom
+                }
+                $fg.DrawImage($page, [System.Drawing.Rectangle]::new(0, 0, $outW, $outH),
+                    [float]($cx * $scale), [float]($cy * $scale), [float]($cw * $scale), [float]($ch * $scale),
+                    $unitPx)
+                $bd = $frameBmp.LockBits([System.Drawing.Rectangle]::new(0, 0, $outW, $outH), $lockRO, $fmt24)
+                try { [System.Runtime.InteropServices.Marshal]::Copy($bd.Scan0, $frameBytes, 0, $frameBytes.Length) }
+                finally { $frameBmp.UnlockBits($bd) }
+                $proc.StandardInput.BaseStream.Write($frameBytes, 0, $frameBytes.Length)
+                $nFrames++
+            }
+        }
+        $proc.StandardInput.BaseStream.Close()
+        if (-not $proc.WaitForExit(120000)) { $proc.Kill(); throw 'ffmpeg did not finish within 2 minutes.' }
+        if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $Path)) {
+            Write-Warning "ffmpeg failed (exit code $($proc.ExitCode)) - no video created."
+            return $null
+        }
+        Write-Host ("Video: {0} ({1} frames, {2} s)" -f $Path, $nFrames, [Math]::Round($nFrames / $fps, 1))
+        return $Path
+    }
+    catch {
+        if ($started -and -not $proc.HasExited) { $proc.Kill() }
+        Write-Warning "Video encoding failed - no video created ($($_.Exception.Message))."
+        return $null
+    }
+    finally {
+        $fg.Dispose(); $frameBmp.Dispose(); $page.Dispose()
+        if ($proc) { $proc.Dispose() }
+    }
 }
 
 # =========================================================================== #
@@ -2401,7 +2750,8 @@ function Invoke-GuiGenerate {
         if (-not (Test-Path -LiteralPath $outDir -PathType Container)) { $null = New-Item -ItemType Directory -Path $outDir -Force }
         $details = [bool]$ui.ChkDetails.Checked
         $makeVsdx = [bool]$ui.ChkVsdx.Checked; $makePdf = [bool]$ui.ChkPdf.Checked
-        if (-not $makeVsdx -and -not $makePdf) { Set-GuiStatus 'Tick at least one output: Visio (.vsdx) and / or PDF.'; return }
+        $makeVideo = [bool]$ui.ChkVideo.Checked
+        if (-not $makeVsdx -and -not $makePdf -and -not $makeVideo) { Set-GuiStatus 'Tick at least one output: Visio (.vsdx), PDF and / or video (MP4).'; return }
         $base = [System.IO.Path]::GetFileNameWithoutExtension($script:ConfName)
         $created = New-Object System.Collections.Generic.List[string]
 
@@ -2412,7 +2762,7 @@ function Invoke-GuiGenerate {
             $file = Join-Path $outDir ('{0}_selection_{1}.vsdx' -f $base, (Get-Date).ToString('yyyyMMdd_HHmmss', $Inv))
             foreach ($f in (Invoke-DiagramBuild -CsFilter $csNames -IncludeAll $false -LbFilter $lbNames -SkipCs ($csNames.Count -eq 0) `
                         -DiagramTitle 'Citrix NetScaler - selected virtual servers' -OutFile $file -Details $details -MakeVsdx $makeVsdx -MakePdf $makePdf `
-                        -GwFilter $gwNames)) { $created.Add($f) }
+                        -GwFilter $gwNames -MakeVideo $makeVideo)) { $created.Add($f) }
         }
         else {
             foreach ($d in $sel) {
@@ -2423,7 +2773,7 @@ function Invoke-GuiGenerate {
                 $file = Join-Path $outDir ('{0}_{1}_{2}.vsdx' -f $base, $d.Type, (Get-SafeName $d.Name))
                 foreach ($f in (Invoke-DiagramBuild -CsFilter $csNames -IncludeAll $false -LbFilter $lbNames -SkipCs ($csNames.Count -eq 0) `
                             -DiagramTitle $ttl -OutFile $file -Details $details -MakeVsdx $makeVsdx -MakePdf $makePdf `
-                            -GwFilter $gwNames)) { $created.Add($f) }
+                            -GwFilter $gwNames -MakeVideo $makeVideo)) { $created.Add($f) }
             }
         }
         $ui.LastDir = $outDir
@@ -2497,7 +2847,8 @@ function Show-Gui {
     $ui.ChkOpen = New-Ctl 'CheckBox' @{ Text = 'Open after creation'; AutoSize = $true; Checked = $false }
     $ui.ChkVsdx = New-Ctl 'CheckBox' @{ Text = 'Create Visio file (.vsdx)'; AutoSize = $true; Checked = $InitialVsdx }
     $ui.ChkPdf = New-Ctl 'CheckBox' @{ Text = 'Create PDF'; AutoSize = $true; Checked = $InitialPdf }
-    $opts.Controls.Add($ui.ChkVsdx); $opts.Controls.Add($ui.ChkPdf); $opts.Controls.Add($ui.ChkOpen)
+    $ui.ChkVideo = New-Ctl 'CheckBox' @{ Text = 'Create video (MP4, ffmpeg)'; AutoSize = $true; Checked = $false }
+    $opts.Controls.Add($ui.ChkVsdx); $opts.Controls.Add($ui.ChkPdf); $opts.Controls.Add($ui.ChkVideo); $opts.Controls.Add($ui.ChkOpen)
     $opts.Controls.Add($ui.ChkClick); $opts.Controls.Add($ui.ChkDetails)
     $hdr.Controls.Add($opts, 0, 3)
     $hdr.SetColumnSpan($opts, 4)
@@ -2647,12 +2998,14 @@ elseif (-not [System.IO.Path]::IsPathRooted($OutputPath)) {
 # output formats: .vsdx by default, -Pdf adds a PDF, -PdfOnly (or an -OutputPath ending in .pdf) writes only the PDF
 $makePdf = [bool]($Pdf -or $PdfOnly)
 $makeVsdx = -not [bool]$PdfOnly
+$makeVideo = [bool]$Video
 if ($OutputPath -match '\.pdf$') { $makePdf = $true; $makeVsdx = $false }
+if ($OutputPath -match '\.mp4$') { $makeVideo = $true; $makeVsdx = $false; $makePdf = $false }
 $drawAllLb = ([bool]$All) -or ([bool]$LbOnly -and -not $LbVserver)
 $drawAllGw = [bool]$GwOnly -and -not $GwVserver
 $written = Invoke-DiagramBuild -CsFilter $CsVserver -IncludeAll $drawAllLb -LbFilter $LbVserver -SkipCs ([bool]($LbOnly -or $GwOnly)) `
     -DiagramTitle $Title -OutFile $OutputPath -Details ([bool]$LbDetails) -MakeVsdx $makeVsdx -MakePdf $makePdf `
-    -GwFilter $GwVserver -IncludeAllGw $drawAllGw
+    -GwFilter $GwVserver -IncludeAllGw $drawAllGw -MakeVideo $makeVideo
 
 # number of distinct nodes per kind, counted in one pass over the graph
 $kindTitles = @{}
@@ -2664,4 +3017,4 @@ $nKind = { param($k) if ($kindTitles.ContainsKey($k)) { $kindTitles[$k].Count } 
 $summary = "{0} CS vservers, {1} policies, {2} LB vservers, {3} services/groups, {4} servers, {5} links" -f `
     (& $nKind 'cs'), (& $nKind 'pol'), (& $nKind 'lb'), (& $nKind 'svc'), (& $nKind 'srv'), $script:G.Edges.Count
 if ((& $nKind 'gw') -gt 0) { $summary = ("{0} Gateway/authentication vservers, {1} targets, " -f (& $nKind 'gw'), (& $nKind 'tgt')) + $summary }
-Write-Host ("Wrote {0}: {1}" -f ($written -join ' + '), $summary)
+if ($written.Count -gt 0) { Write-Host ("Wrote {0}: {1}" -f ($written -join ' + '), $summary) } else { Write-Host ("Nothing written: " + $summary) }

@@ -59,8 +59,11 @@ Second script autonome : construit un diagramme **Visio (.vsdx)** et/ou **PDF** 
 .\NsConf2Visio.ps1 .\ns.conf -Pdf            # + PDF
 .\NsConf2Visio.ps1 .\ns.conf -GwOnly -PdfOnly
 .\NsConf2Visio.ps1 .\ns.conf -LbOnly -LbDetails
+.\NsConf2Visio.ps1 .\ns.conf -Video          # + visite animée de la topologie en MP4
 .\NsConf2Visio.ps1 -Gui
 ```
+
+- **Visite animée (`-Video`)** : produit aussi un **MP4 16:9** — la caméra part de la page complète, puis se déplace de boîte en boîte le long du chemin de trafic principal (vserver CS → politique → LB vserver → service / group → serveur back-end, plus le vserver de backup) avant de dézoomer. Nécessite Windows et `ffmpeg` dans le PATH ; sans eux, un avertissement est affiché et les autres sorties sont quand même créées.
 
 ### Démo animée
 
