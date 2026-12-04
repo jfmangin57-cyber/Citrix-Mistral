@@ -43,3 +43,31 @@ Paramètres :
 - `-Gui` : force l'interface graphique
 
 Compatible **Windows PowerShell 5.1** et **PowerShell 7+**. Aucun module externe requis.
+
+## NsConf2Visio.ps1
+
+Second script autonome : construit un diagramme **Visio (.vsdx)** et/ou **PDF** à partir d'un `ns.conf`, colonne par colonne :
+
+`CS vserver → CS policy / action → LB vserver → Service / Service group → Back-end server`
+
+- Dessin direct des LB (`-LbOnly`, `-LbVserver`) et des **NetScaler Gateway** (`-GwOnly`, `-GwVserver` : politiques, STA, StoreFront, serveurs d'authentification, profils)
+- Interface graphique (`-Gui`) : clic sur un vserver → diagramme immédiat
+- Aucune dépendance : le paquet `.vsdx` (zip + XML) et le PDF sont écrits directement ; Windows PowerShell 5.1 et PowerShell 7+ (Windows, Linux, macOS)
+
+```powershell
+.\NsConf2Visio.ps1 .\ns.conf                 # diagramme CS complet (.vsdx)
+.\NsConf2Visio.ps1 .\ns.conf -Pdf            # + PDF
+.\NsConf2Visio.ps1 .\ns.conf -GwOnly -PdfOnly
+.\NsConf2Visio.ps1 .\ns.conf -LbOnly -LbDetails
+.\NsConf2Visio.ps1 .\ns.conf -Video          # + visite animée de la topologie en MP4
+.\NsConf2Visio.ps1 -Gui
+```
+
+- **Visite animée (`-Video`)** : produit aussi un **MP4 16:9** — la caméra part de la page complète, puis se déplace de boîte en boîte le long du chemin de trafic principal (vserver CS → politique → LB vserver → service / group → serveur back-end, plus le vserver de backup) avant de dézoomer. Nécessite Windows et `ffmpeg` dans le PATH ; sans eux, un avertissement est affiché et les autres sorties sont quand même créées.
+- **Rapport Markdown (`-Md` ou `-OutputPath *.md`)** : le même contenu que le diagramme sous forme de texte — un tableau récapitulatif, puis une section par vserver CS / Gateway / LB avec les chemins de trafic en arbre (politiques, LB, services, serveurs back-end, états).
+
+### Démo animée
+
+![Tour animé de la topologie](samples/nsconf2visio_tour.gif)
+
+Vidéo complète : [samples/nsconf2visio_tour.mp4](samples/nsconf2visio_tour.mp4) — la caméra part du vserver CS, traverse les politiques, le LB vserver, le service group et les serveurs back-end, puis montre le vserver de backup. Générée depuis le PDF produit par le script avec `samples/make_tour_video.py` (n'importe quel diagramme peut être re-tourné de la même façon).
