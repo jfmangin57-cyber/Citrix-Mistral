@@ -31,7 +31,7 @@
 param(
     [string]$ConfigFile,
     [string]$OutputDir,
-    [string[]]$Formats = @('md', 'docx', 'pdf', 'vsdx'),
+    [string[]]$Formats = @('md', 'docx', 'pdf', 'vsdx', 'html'),
     [switch]$NoGui,
     [switch]$Gui
 )
@@ -1099,6 +1099,9 @@ function Invoke-Export {
     if ($Formats -contains 'md') {
         Export-MdReport -Blocks (New-ReportModel -Inventory $inv) -Path (Join-Path $OutputDir "$base`_rapport.md")
     }
+    if ($Formats -contains 'html') {
+        Export-InteractiveHtml -Inventory $inv -Path (Join-Path $OutputDir "$base`_rapport.html")
+    }
     if ($Formats -contains 'docx') {
         $script:LastDocxPath = Join-Path $OutputDir "$base`_rapport.docx"
         Export-DocxReport -Blocks (New-ReportModel -Inventory $inv) -Path $script:LastDocxPath
@@ -1163,7 +1166,7 @@ function Show-MainGui {
 
     $grp = New-Object System.Windows.Forms.GroupBox
     $grp.Text = 'Formats de sortie'; $grp.Location = New-Object System.Drawing.Point(20, 138)
-    $grp.Size = New-Object System.Drawing.Size(460, 58); $grp.Font = $font
+    $grp.Size = New-Object System.Drawing.Size(460, 84); $grp.Font = $font
     $form.Controls.Add($grp)
 
     $chkMd = New-Object System.Windows.Forms.CheckBox
@@ -1174,10 +1177,12 @@ function Show-MainGui {
     $chkPdf.Text = 'PDF (.pdf)'; $chkPdf.Location = New-Object System.Drawing.Point(250, 24); $chkPdf.AutoSize = $true; $chkPdf.Checked = $true; $chkPdf.Font = $font
     $chkVsdx = New-Object System.Windows.Forms.CheckBox
     $chkVsdx.Text = 'Visio (.vsdx)'; $chkVsdx.Location = New-Object System.Drawing.Point(345, 24); $chkVsdx.AutoSize = $true; $chkVsdx.Checked = $true; $chkVsdx.Font = $font
-    $grp.Controls.Add($chkMd); $grp.Controls.Add($chkDocx); $grp.Controls.Add($chkPdf); $grp.Controls.Add($chkVsdx)
+    $chkHtml = New-Object System.Windows.Forms.CheckBox
+    $chkHtml.Text = 'Page HTML interactive (.html)'; $chkHtml.Location = New-Object System.Drawing.Point(15, 46); $chkHtml.AutoSize = $true; $chkHtml.Checked = $true; $chkHtml.Font = $font
+    $grp.Controls.Add($chkMd); $grp.Controls.Add($chkDocx); $grp.Controls.Add($chkPdf); $grp.Controls.Add($chkVsdx); $grp.Controls.Add($chkHtml)
 
     $btnRun = New-Object System.Windows.Forms.Button
-    $btnRun.Text = 'Generer'; $btnRun.Location = New-Object System.Drawing.Point(500, 148)
+    $btnRun.Text = 'Generer'; $btnRun.Location = New-Object System.Drawing.Point(500, 176)
     $btnRun.Size = New-Object System.Drawing.Size(215, 44)
     $btnRun.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
     $btnRun.BackColor = [System.Drawing.Color]::FromArgb(26, 60, 110)
@@ -1185,12 +1190,12 @@ function Show-MainGui {
     $form.Controls.Add($btnRun)
 
     $btnOpen = New-Object System.Windows.Forms.Button
-    $btnOpen.Text = 'Ouvrir le dossier'; $btnOpen.Location = New-Object System.Drawing.Point(20, 200)
+    $btnOpen.Text = 'Ouvrir le dossier'; $btnOpen.Location = New-Object System.Drawing.Point(20, 228)
     $btnOpen.Size = New-Object System.Drawing.Size(160, 30); $btnOpen.Font = $font; $btnOpen.Enabled = $false
     $form.Controls.Add($btnOpen)
 
     $txtLog = New-Object System.Windows.Forms.TextBox
-    $txtLog.Location = New-Object System.Drawing.Point(20, 242); $txtLog.Size = New-Object System.Drawing.Size(695, 260)
+    $txtLog.Location = New-Object System.Drawing.Point(20, 270); $txtLog.Size = New-Object System.Drawing.Size(695, 232)
     $txtLog.Multiline = $true; $txtLog.ReadOnly = $true; $txtLog.ScrollBars = 'Vertical'
     $txtLog.Font = New-Object System.Drawing.Font('Consolas', 9)
     $form.Controls.Add($txtLog)
@@ -1227,6 +1232,7 @@ function Show-MainGui {
             if ($chkDocx.Checked) { $fmts += 'docx' }
             if ($chkPdf.Checked)  { $fmts += 'pdf' }
             if ($chkVsdx.Checked) { $fmts += 'vsdx' }
+            if ($chkHtml.Checked) { $fmts += 'html' }
             if ($fmts.Count -eq 0) {
                 [void][System.Windows.Forms.MessageBox]::Show('Selectionnez au moins un format de sortie.', 'Erreur', 'OK', 'Warning')
                 return
@@ -1252,6 +1258,230 @@ function Show-MainGui {
     $form.AcceptButton = $btnRun
     [void]$form.ShowDialog()
     $form.Dispose()
+}
+
+# =====================================================================
+#  EXPORT HTML INTERACTIF
+# =====================================================================
+function New-NetScalerJsonData {
+    param($Inventory)
+    $inv = $Inventory
+
+    $lb = @()
+    foreach ($vs in $inv.LbVservers.Values) {
+        $members = @()
+        foreach ($m in $vs.Members) {
+            $kind = 'Service'
+            if ($inv.ServiceGroups.Contains($m)) { $kind = 'ServiceGroup' }
+            $ip = ''; $port = ''; $sub = @()
+            if ($kind -eq 'Service') { $ip = $inv.Services[$m].IP; $port = $inv.Services[$m].Port }
+            else { $sub = @($inv.ServiceGroups[$m].Members) }
+            $members += [ordered]@{ name = $m; kind = $kind; ip = $ip; port = $port; members = $sub }
+        }
+        $lb += [ordered]@{
+            name = $vs.Name; type = $vs.Type; ip = $vs.IP; port = $vs.Port; state = $vs.State
+            method = $vs.Method; persist = $vs.Persist; comment = $vs.Comment; members = $members
+        }
+    }
+
+    $cs = @()
+    foreach ($vs in $inv.CsVservers.Values) {
+        $pols = @()
+        foreach ($pb in $vs.Policies) {
+            $pols += [ordered]@{ name = $pb.Policy; rule = $pb.Rule; action = $pb.Action; priority = $pb.Priority }
+        }
+        $cs += [ordered]@{
+            name = $vs.Name; type = $vs.Type; ip = $vs.IP; port = $vs.Port; state = $vs.State
+            defaultLB = $vs.DefaultLB; targets = @($vs.Targets); policies = $pols
+        }
+    }
+
+    $gw = @()
+    foreach ($g in $inv.GatewayVservers.Values) {
+        $gw += [ordered]@{
+            name = $g.Name; type = $g.Type; ip = $g.IP; port = $g.Port; state = $g.State; fqdn = $g.Fqdn
+            sessionPolicies = @($g.SessionPolicies | ForEach-Object { $_.Name })
+            authPolicies    = @($g.AuthPolicies | ForEach-Object { $_.Name })
+            urlPolicies     = @($g.UrlPolicies | ForEach-Object { $_.Name })
+            trafficPolicies = @($g.TrafficPolicies | ForEach-Object { $_.Name })
+            staServers      = @($g.StaServers)
+            portalTheme     = $g.PortalTheme
+        }
+    }
+
+    $svc = @()
+    foreach ($s in $inv.Services.Values) {
+        $svc += [ordered]@{ name = $s.Name; ip = $s.IP; type = $s.Type; port = $s.Port; state = $s.State; boundTo = @($s.BoundTo) }
+    }
+
+    $sgs = @()
+    foreach ($s in $inv.ServiceGroups.Values) {
+        $sgs += [ordered]@{ name = $s.Name; type = $s.Type; state = $s.State; members = @($s.Members); boundTo = @($s.BoundTo) }
+    }
+
+    return [ordered]@{
+        source    = $inv.SourceFile
+        generated = $inv.GeneratedOn.ToString('dd/MM/yyyy HH:mm')
+        lb        = $lb
+        cs        = $cs
+        gw        = $gw
+        services  = $svc
+        sgs       = $sgs
+    }
+}
+
+function Export-InteractiveHtml {
+    param($Inventory, [string]$Path)
+
+    $data = New-NetScalerJsonData -Inventory $Inventory
+    $json = ConvertTo-Json -InputObject ([pscustomobject]$data) -Depth 8 -Compress
+    $json = $json.Replace('<', '\u003c')
+
+    $srcName = [System.IO.Path]::GetFileName($Inventory.SourceFile)
+    $dateStr = $Inventory.GeneratedOn.ToString('dd/MM/yyyy HH:mm')
+
+    $template = @'
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Rapport NetScaler - LB / CS / Gateway</title>
+<style>
+:root { --blue:#1a3c6e; --blue2:#2e5f9e; --bg:#f4f6fa; --card:#fff; --line:#d7dfeb; --muted:#6b7a90; }
+* { box-sizing:border-box; }
+body { font-family:'Segoe UI',Arial,sans-serif; margin:0; background:var(--bg); color:#22303f; }
+header { background:var(--blue); color:#fff; padding:18px 28px 20px; }
+header h1 { margin:0 0 4px; font-size:20px; }
+header .meta { font-size:12px; opacity:.85; }
+#search { margin-top:12px; width:min(520px,100%); padding:9px 14px; border:none; border-radius:6px; font-size:13px; outline:none; }
+nav { display:flex; gap:6px; padding:12px 28px 0; flex-wrap:wrap; }
+nav button { border:1px solid var(--line); background:#fff; padding:8px 16px; border-radius:6px 6px 0 0; cursor:pointer; font-size:13px; color:#22303f; border-bottom:none; }
+nav button.active { background:var(--blue); color:#fff; border-color:var(--blue); font-weight:600; }
+nav .count { background:#e8edf5; color:var(--blue); border-radius:8px; padding:1px 7px; margin-left:6px; font-size:11px; }
+nav button.active .count { background:rgba(255,255,255,.25); color:#fff; }
+main { padding:0 28px 40px; }
+#noresult { display:none; margin-top:22px; color:var(--muted); font-style:italic; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(350px,1fr)); gap:14px; margin-top:14px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; box-shadow:0 1px 2px rgba(20,40,80,.06); overflow:hidden; align-self:start; }
+.card > .head { padding:12px 14px; cursor:pointer; display:flex; flex-direction:column; gap:7px; }
+.card > .head:hover { background:#f8fafd; }
+.card .title { font-weight:600; font-size:14px; color:var(--blue); word-break:break-all; }
+.badges { display:flex; flex-wrap:wrap; gap:5px; }
+.badge { font-size:10.5px; padding:2px 8px; border-radius:10px; background:#e8edf5; color:#33465e; white-space:nowrap; }
+.badge.off { background:#fdecea; color:#a3372c; }
+.badge.on  { background:#e5f3ea; color:#1e6b40; }
+.badge.kind-lb { background:#dbe5f1; color:#1a3c6e; font-weight:600; }
+.badge.kind-cs { background:#e2efda; color:#3a6b2f; font-weight:600; }
+.badge.kind-gw { background:#fff2cc; color:#7a5b00; font-weight:600; }
+.card .body { padding:4px 14px 14px; display:none; border-top:1px solid var(--line); }
+.card.open .body { display:block; }
+.row { display:flex; gap:8px; font-size:12.5px; padding:3px 0; }
+.row .k { min-width:130px; color:var(--muted); flex-shrink:0; }
+.row .v { word-break:break-all; }
+.chips { display:flex; flex-wrap:wrap; gap:5px; margin:4px 0; }
+.chip { font-size:11px; background:#f1f4f9; border:1px solid var(--line); border-radius:5px; padding:2px 7px; word-break:break-all; }
+.sub { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.4px; margin:10px 0 2px; }
+pre.rule { background:#f6f8fb; border:1px solid var(--line); border-radius:5px; padding:6px 8px; font-size:11px; font-family:Consolas,monospace; white-space:pre-wrap; word-break:break-all; margin:2px 0 8px; }
+.none { color:var(--muted); font-size:11.5px; font-style:italic; margin:2px 0; }
+.hint { color:var(--muted); font-size:11px; margin-top:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Citrix NetScaler - Inventaire interactif</h1>
+  <div class="meta">Source : __SRC__ &nbsp;|&nbsp; Genere le : __DATE__</div>
+  <input id="search" type="search" placeholder="Rechercher un nom, une IP, une politique, une action..." autofocus>
+</header>
+<nav id="tabs"></nav>
+<main>
+  <div id="content"></div>
+  <div id="noresult">Aucun element ne correspond a la recherche.</div>
+  <div class="hint">Cliquez sur une carte pour afficher le detail. La recherche filtre tous les onglets.</div>
+</main>
+<script>
+const DATA = __DATA__;
+const esc = s => { if (s === null || s === undefined || s === '') return '-'; return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); };
+const ipPort = o => (o.ip ? o.ip + (o.port ? ':' + o.port : '') : '-');
+const stateBadge = st => (st === 'DISABLED' ? '<span class="badge off">DISABLED</span>' : '<span class="badge on">ENABLED</span>');
+const none = '<div class="none">Aucun</div>';
+const chips = arr => (arr && arr.length) ? '<div class="chips">' + arr.map(c => '<span class="chip">' + esc(c) + '</span>').join('') + '</div>' : none;
+function rows(pairs) {
+  return pairs.filter(p => p[1] !== null && p[1] !== undefined && p[1] !== '').map(p => '<div class="row"><span class="k">' + esc(p[0]) + '</span><span class="v">' + esc(p[1]) + '</span></div>').join('');
+}
+function listBlock(label, arr) {
+  if (!arr || !arr.length) return '';
+  return '<div class="sub">' + esc(label) + ' (' + arr.length + ')</div>' + chips(arr);
+}
+const RENDER = {
+  lb: v => ({
+    badges: ['<span class="badge kind-lb">LB</span>', esc(v.type), esc(ipPort(v)), stateBadge(v.state), v.method ? '<span class="badge">' + esc(v.method) + '</span>' : '', v.persist ? '<span class="badge">' + esc(v.persist) + '</span>' : ''].filter(Boolean).join(''),
+    body: rows([['Commentaire', v.comment]]) +
+      '<div class="sub">Services / Groupes lies (' + (v.members ? v.members.length : 0) + ')</div>' +
+      (v.members && v.members.length ? '<div class="chips">' + v.members.map(m => '<span class="chip">' + esc(m.name) + (m.kind === 'ServiceGroup' ? ' (SG)' : (m.ip ? ' &mdash; ' + esc(m.ip + (m.port ? ':' + m.port : '')) : '')) + '</span>').join('') + '</div>' : none) +
+      (v.members ? v.members.filter(m => m.kind === 'ServiceGroup' && m.members && m.members.length).map(m => '<div class="sub">' + esc(m.name) + ' - membres</div>' + chips(m.members)).join('') : '')
+  }),
+  cs: v => {
+    let b = rows([['LB defaut', v.defaultLB]]);
+    if (v.targets && v.targets.length) b += '<div class="sub">LB cibles (' + v.targets.length + ')</div>' + chips(v.targets);
+    if (v.policies && v.policies.length) {
+      b += '<div class="sub">Politiques (' + v.policies.length + ')</div>';
+      v.policies.forEach(p => {
+        b += '<div class="row"><span class="k">' + esc(p.name) + (p.priority ? ' (prio ' + esc(p.priority) + ')' : '') + '</span><span class="v">' + esc(p.action || '-') + '</span></div>';
+        if (p.rule) b += '<pre class="rule">' + esc(p.rule) + '</pre>';
+      });
+    }
+    return { badges: ['<span class="badge kind-cs">CS</span>', esc(v.type), esc(ipPort(v)), stateBadge(v.state)].join(''), body: b };
+  },
+  gw: v => {
+    let b = rows([['FQDN', v.fqdn], ['Theme portail', v.portalTheme]]);
+    b += listBlock('Politiques de session', v.sessionPolicies);
+    b += listBlock("Politiques d'authentification", v.authPolicies);
+    b += listBlock('Politiques URL (bookmarks)', v.urlPolicies);
+    b += listBlock('Politiques de trafic (ICA)', v.trafficPolicies);
+    b += listBlock('Serveurs STA', v.staServers);
+    return { badges: ['<span class="badge kind-gw">GATEWAY</span>', esc(v.type), esc(ipPort(v)), stateBadge(v.state)].join(''), body: b };
+  },
+  svc: v => ({ badges: ['<span class="badge">SERVICE</span>', esc(v.type), esc(ipPort(v)), stateBadge(v.state)].join(''), body: listBlock('Lie au(x) LB', v.boundTo) }),
+  sg:  v => ({ badges: ['<span class="badge">SERVICE GROUP</span>', esc(v.type), stateBadge(v.state)].join(''), body: listBlock('Membres', v.members) + listBlock('Lie au(x) LB', v.boundTo) })
+};
+const TABS = [
+  { id:'lb',  label:'Load Balancing',   items:DATA.lb || [] },
+  { id:'cs',  label:'Content Switching', items:DATA.cs || [] },
+  { id:'gw',  label:'Citrix Gateway',    items:DATA.gw || [] },
+  { id:'svc', label:'Services',          items:DATA.services || [] },
+  { id:'sg',  label:'Service Groups',    items:DATA.sgs || [] }
+];
+let active = TABS[0].id, query = '';
+function matches(item) { if (!query) return true; return JSON.stringify(item).toLowerCase().indexOf(query) !== -1; }
+function renderTabs() {
+  document.getElementById('tabs').innerHTML = TABS.map(t => {
+    const n = t.items.filter(matches).length;
+    return '<button data-id="' + t.id + '" class="' + (t.id === active ? 'active' : '') + '">' + esc(t.label) + '<span class="count">' + n + '</span></button>';
+  }).join('');
+  document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => { active = b.dataset.id; render(); }));
+}
+function card(item) {
+  const r = RENDER[active](item);
+  return '<div class="card"><div class="head"><div class="title">' + esc(item.name) + '</div><div class="badges">' + r.badges + '</div></div><div class="body">' + r.body + '</div></div>';
+}
+function render() {
+  renderTabs();
+  const t = TABS.find(x => x.id === active);
+  const items = t.items.filter(matches);
+  document.getElementById('content').innerHTML = items.length ? '<div class="grid">' + items.map(card).join('') + '</div>' : '';
+  document.getElementById('noresult').style.display = items.length ? 'none' : 'block';
+  document.querySelectorAll('.card > .head').forEach(h => h.addEventListener('click', () => h.parentElement.classList.toggle('open')));
+}
+document.getElementById('search').addEventListener('input', e => { query = e.target.value.trim().toLowerCase(); render(); });
+render();
+</script>
+</body>
+</html>
+'@
+
+    $html = $template.Replace('__DATA__', $json).Replace('__SRC__', (ConvertTo-XmlText $srcName)).Replace('__DATE__', $dateStr)
+    [System.IO.File]::WriteAllText($Path, $html, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Log "Page HTML interactive generee : $Path"
 }
 
 # =====================================================================

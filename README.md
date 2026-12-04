@@ -14,6 +14,7 @@ Script PowerShell qui analyse un fichier `ns.conf` Citrix ADC / NetScaler et ext
 | Markdown | `<conf>_rapport.md` | natif |
 | Word | `<conf>_rapport.docx` | Open XML (aucune dépendance Office) |
 | PDF | `<conf>_rapport.pdf` | 1) Word COM si installé, 2) Edge/Chrome headless, 3) générateur PDF intégré |
+| Page HTML | `<conf>_rapport.html` | page autonome interactive (onglets LB / CS / Gateway / Services / Service Groups, recherche, cartes détaillées) |
 | Visio | `<conf>_diagramme.vsdx` | Open XML (aucune dépendance Office) |
 
 ## Utilisation
@@ -30,14 +31,14 @@ le dossier de sortie et les formats à générer.
 ### Ligne de commande
 
 ```powershell
-.\Export-NetScalerConfig.ps1 -ConfigFile C:\conf\ns.conf -OutputDir C:\out -Formats md,docx,pdf,vsdx -NoGui
+.\Export-NetScalerConfig.ps1 -ConfigFile C:\conf\ns.conf -OutputDir C:\out -Formats md,html,docx,pdf,vsdx -NoGui
 ```
 
 Paramètres :
 
 - `-ConfigFile <chemin>` : fichier ns.conf (active le mode CLI)
 - `-OutputDir <dossier>` : dossier de sortie (défaut : dossier du ns.conf)
-- `-Formats md,docx,pdf,vsdx` : formats souhaités (défaut : tous)
+- `-Formats md,html,docx,pdf,vsdx` : formats souhaités (défaut : tous)
 - `-NoGui` : force le mode CLI
 - `-Gui` : force l'interface graphique
 
