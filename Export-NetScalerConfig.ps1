@@ -727,6 +727,7 @@ function New-SimplePdf {
         $s = $s -replace '[^\x20-\x7E]', '?'
         return $s.Replace('\', '\\').Replace('(', '\(').Replace(')', '\)')
     }
+    function PdfNum([double]$v) { return $v.ToString([System.Globalization.CultureInfo]::InvariantCulture) }
 
     $pageW = 595; $pageH = 842; $margin = 52
     $pages = New-Object System.Collections.Generic.List[object]
@@ -765,7 +766,7 @@ function New-SimplePdf {
             if ($l.Text -eq '') { continue }
             $font = if ($l.Bold) { 'F2' } else { 'F1' }
             $t = ConvertTo-AsciiPdf $l.Text
-            [void]$ops.Append("BT /$font $($l.Size) Tf $($l.X) $($l.Y) Td ($t) Tj ET`n")
+            [void]$ops.Append("BT /$font $(PdfNum $l.Size) Tf $(PdfNum $l.X) $(PdfNum $l.Y) Td ($t) Tj ET`n")
         }
         $stream = $ops.ToString()
         $offsets.Add($pdf.Length)
@@ -847,6 +848,8 @@ function Export-VisioDiagram {
 
     $ns = 'http://schemas.microsoft.com/office/visio/2012/main'
     $inv = $Inventory
+
+    function Vsx([double]$v) { return $v.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture) }
 
     $script:vsShapeId = 0
     $script:vsShapes  = New-Object System.Collections.Generic.List[object]
@@ -957,18 +960,19 @@ function Export-VisioDiagram {
     $pageHf = [double]$pageH
     foreach ($s in $script:vsShapes) {
         if ($s.Kind -eq 'Rect') {
-            $pinY = $pageHf - $s.YTop - $s.H / 2
-            $style = ''; if ($s.Bold) { $style = "<Cell N='Char.Style' V='1'/>" }
+            $pinY = Vsx ($pageHf - $s.YTop - $s.H / 2)
+            $charStyle = if ($s.Bold) { '1' } else { '0' }
+            $charSec = "<Section N='Character'><Row IX='0'><Cell N='Style' V='$charStyle'/><Cell N='Size' V='$(Vsx ($s.Font / 72))'/></Row></Section>"
             $txt = ConvertTo-XmlText $s.Text
             [void]$sb.Append(@"
 <Shape ID='$($s.ID)' Type='Shape' LineStyle='0' FillStyle='0' TextStyle='0'>
-<Cell N='PinX' V='$($s.X + $s.W / 2)'/><Cell N='PinY' V='$pinY'/>
-<Cell N='Width' V='$($s.W)'/><Cell N='Height' V='$($s.H)'/>
-<Cell N='LocPinX' V='$($s.W / 2)' F='Width*0.5'/><Cell N='LocPinY' V='$($s.H / 2)' F='Height*0.5'/>
+<Cell N='PinX' V='$(Vsx ($s.X + $s.W / 2))'/><Cell N='PinY' V='$pinY'/>
+<Cell N='Width' V='$(Vsx $s.W)'/><Cell N='Height' V='$(Vsx $s.H)'/>
+<Cell N='LocPinX' V='$(Vsx ($s.W / 2))' F='Width*0.5'/><Cell N='LocPinY' V='$(Vsx ($s.H / 2))' F='Height*0.5'/>
 <Cell N='Angle' V='0'/><Cell N='FlipX' V='0'/><Cell N='FlipY' V='0'/><Cell N='ResizeMode' V='0'/>
 <Cell N='FillForegnd' V='$($s.Fill)'/><Cell N='FillPattern' V='1'/>
 <Cell N='LineColor' V='#595959'/><Cell N='LineWeight' V='0.010416666666667'/>
-<Cell N='Char.Size' V='$($s.Font / 72)'/>$style
+$charSec
 <Section N='Geometry' IX='0'><Cell N='NoFill' V='0'/><Cell N='NoLine' V='0'/><Cell N='NoShow' V='0'/><Cell N='NoSnap' V='0'/><Cell N='NoQuickDrag' V='0'/>
 <Row T='MoveTo' IX='1'><Cell N='X' V='0' F='Width*0'/><Cell N='Y' V='0' F='Height*0'/></Row>
 <Row T='LineTo' IX='2'><Cell N='X' V='1' F='Width*1'/><Cell N='Y' V='0' F='Height*0'/></Row>
@@ -981,11 +985,11 @@ function Export-VisioDiagram {
 "@)
         }
         else {
-            $by = $pageHf - $s.Y1Top; $ey = $pageHf - $s.Y2Top
+            $by = Vsx ($pageHf - $s.Y1Top); $ey = Vsx ($pageHf - $s.Y2Top)
             [void]$sb.Append(@"
 <Shape ID='$($s.ID)' Type='Shape' LineStyle='0' FillStyle='0' TextStyle='0'>
-<Cell N='BeginX' V='$($s.X1)'/><Cell N='BeginY' V='$by'/>
-<Cell N='EndX' V='$($s.X2)'/><Cell N='EndY' V='$ey'/>
+<Cell N='BeginX' V='$(Vsx $s.X1)'/><Cell N='BeginY' V='$by'/>
+<Cell N='EndX' V='$(Vsx $s.X2)'/><Cell N='EndY' V='$ey'/>
 <Cell N='LineColor' V='#7f7f7f'/><Cell N='LineWeight' V='0.008333333333333'/>
 <Section N='Geometry' IX='0'><Cell N='NoFill' V='1'/><Cell N='NoLine' V='0'/><Cell N='NoShow' V='0'/><Cell N='NoSnap' V='0'/><Cell N='NoQuickDrag' V='0'/>
 <Row T='MoveTo' IX='1'><Cell N='X' V='0' F='Width*0'/><Cell N='Y' V='0' F='Height*0'/></Row>
@@ -1001,9 +1005,9 @@ function Export-VisioDiagram {
 
     $pagesXml = "<?xml version='1.0' encoding='utf-8' standalone='yes'?>" +
         "<Pages xmlns='$ns' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xml:space='preserve'>" +
-        "<Page ID='0' Name='NetScaler' NameU='NetScaler' ViewScale='0.6' ViewCenterX='$($pageW / 2)' ViewCenterY='$($pageH / 2)'>" +
+        "<Page ID='0' Name='NetScaler' NameU='NetScaler' ViewScale='0.6' ViewCenterX='$(Vsx ($pageW / 2))' ViewCenterY='$(Vsx ($pageH / 2))'>" +
         "<PageSheet LineStyle='0' FillStyle='0' TextStyle='0'>" +
-        "<Cell N='PageWidth' V='$pageW'/><Cell N='PageHeight' V='$pageH'/>" +
+        "<Cell N='PageWidth' V='$(Vsx $pageW)'/><Cell N='PageHeight' V='$(Vsx $pageH)'/>" +
         "<Cell N='ShdwOffsetX' V='0.125'/><Cell N='ShdwOffsetY' V='-0.125'/>" +
         "<Cell N='PageScale' V='1' U='IN_F'/><Cell N='DrawingScale' V='1' U='IN_F'/>" +
         "<Cell N='DrawingSizeType' V='3'/><Cell N='DrawingScaleType' V='0'/>" +
@@ -1014,6 +1018,10 @@ function Export-VisioDiagram {
         "<DocumentSettings TopPage='0' DefaultTextStyle='0' DefaultLineStyle='0' DefaultFillStyle='0' DefaultGuideStyle='0'/>" +
         "</VisioDocument>"
 
+    $windowsXml = "<?xml version='1.0' encoding='utf-8' standalone='yes'?>" +
+        "<Windows xmlns='$ns' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xml:space='preserve'>" +
+        "<Window ID='0' WindowType='Drawing' ContainerType='Page' Page='0' ViewScale='-1'/></Windows>"
+
     $contentTypes = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>" +
         "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'>" +
         "<Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/>" +
@@ -1021,6 +1029,7 @@ function Export-VisioDiagram {
         "<Override PartName='/visio/document.xml' ContentType='application/vnd.ms-visio.drawing.main+xml'/>" +
         "<Override PartName='/visio/pages/pages.xml' ContentType='application/vnd.ms-visio.pages+xml'/>" +
         "<Override PartName='/visio/pages/page1.xml' ContentType='application/vnd.ms-visio.page+xml'/>" +
+        "<Override PartName='/visio/windows.xml' ContentType='application/vnd.ms-visio.windows+xml'/>" +
         "<Override PartName='/docProps/core.xml' ContentType='application/vnd.openxmlformats-package.core-properties+xml'/>" +
         "<Override PartName='/docProps/app.xml' ContentType='application/vnd.openxmlformats-officedocument.extended-properties+xml'/>" +
         "</Types>"
@@ -1035,6 +1044,7 @@ function Export-VisioDiagram {
     $docRels = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>" +
         "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>" +
         "<Relationship Id='rId1' Type='http://schemas.microsoft.com/visio/2010/relationships/pages' Target='pages/pages.xml'/>" +
+        "<Relationship Id='rId2' Type='http://schemas.microsoft.com/visio/2010/relationships/windows' Target='windows.xml'/>" +
         "</Relationships>"
 
     $pagesRels = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>" +
@@ -1064,6 +1074,7 @@ function Export-VisioDiagram {
         'visio/pages/pages.xml'            = $pagesXml
         'visio/pages/_rels/pages.xml.rels' = $pagesRels
         'visio/pages/page1.xml'            = $pageContents
+        'visio/windows.xml'                = $windowsXml
     }
     Write-Log "Diagramme Visio genere : $Path"
 }
