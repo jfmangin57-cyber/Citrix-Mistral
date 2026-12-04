@@ -61,3 +61,9 @@ Second script autonome : construit un diagramme **Visio (.vsdx)** et/ou **PDF** 
 .\NsConf2Visio.ps1 .\ns.conf -LbOnly -LbDetails
 .\NsConf2Visio.ps1 -Gui
 ```
+
+### Démo animée
+
+![Tour animé de la topologie](samples/nsconf2visio_tour.gif)
+
+Vidéo complète : [samples/nsconf2visio_tour.mp4](samples/nsconf2visio_tour.mp4) — la caméra part du vserver CS, traverse les politiques, le LB vserver, le service group et les serveurs back-end, puis montre le vserver de backup. Générée depuis le PDF produit par le script avec `samples/make_tour_video.py` (n'importe quel diagramme peut être re-tourné de la même façon).
