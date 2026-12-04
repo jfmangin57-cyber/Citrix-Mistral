@@ -80,13 +80,19 @@
     in PATH and Windows (frames are drawn with System.Drawing); without them a warning is written and
     the other outputs are still created. An -OutputPath ending in .mp4 means video only.
 
+.PARAMETER Md
+    Also create a Markdown report (.md, same name as the .vsdx): the same content as the diagram in
+    text form - an overview table, then one section per CS / Gateway / LB vserver with the traffic
+    paths as a tree (policies, LB vservers, services, back-end servers, states). An -OutputPath
+    ending in .md means the Markdown report only.
+
 .PARAMETER Gui
     Open the graphical interface (Windows only). ConfPath is optional in this mode (use the Browse
     button). In the GUI: click a vserver to create its diagram - a CS vserver gives CS -> policies ->
     LB -> services -> servers, an LB vserver is drawn directly. Several vservers can be selected and
     drawn into one diagram, or into one file each. -OutputPath (a folder) and -LbDetails preset the
     output folder and the "LB details" tick box. All the format / behaviour tick boxes start UNTICKED
-    ("create on click", "Create Visio file", "Create PDF", "Create video", "Open after creation"); -Pdf pre-ticks both
+    ("create on click", "Create Visio file", "Create PDF", "Create Markdown report", "Create video", "Open after creation"); -Pdf pre-ticks both
     formats and -PdfOnly pre-ticks PDF only.
 
 .PARAMETER Title
@@ -116,6 +122,10 @@
 .EXAMPLE
     # animated tour of the topology as MP4 (needs ffmpeg in PATH)
     .\NsConf2Visio.ps1 .\ns.conf -Video
+
+.EXAMPLE
+    # Markdown report only
+    .\NsConf2Visio.ps1 .\ns.conf -OutputPath C:\temp\topology.md
 
 .EXAMPLE
     # PDF only, one load balancer
@@ -157,6 +167,7 @@ param(
     [switch]$Pdf,
     [switch]$PdfOnly,
     [switch]$Video,
+    [switch]$Md,
     [Parameter(ParameterSetName = 'Gui', Mandatory = $true)][switch]$Gui,
     [string]$Title = 'Citrix NetScaler - Content Switching topology'
 )
@@ -2221,7 +2232,7 @@ function Invoke-DiagramBuild {
     # (if a target is locked, e.g. still open in Visio / a PDF viewer, a time-stamped name is used instead)
     param([string[]]$CsFilter, [bool]$IncludeAll, [string[]]$LbFilter, [bool]$SkipCs,
         [string]$DiagramTitle, [string]$OutFile, [bool]$Details, [bool]$MakeVsdx = $true, [bool]$MakePdf = $false,
-        [string[]]$GwFilter = @(), [bool]$IncludeAllGw = $false, [bool]$MakeVideo = $false)
+        [string[]]$GwFilter = @(), [bool]$IncludeAllGw = $false, [bool]$MakeVideo = $false, [bool]$MakeMd = $false)
     $script:LbDetails = $Details
     $null = New-Graph -CsFilter $CsFilter -IncludeAll $IncludeAll -LbFilter $LbFilter -SkipCs $SkipCs -GwFilter $GwFilter -IncludeAllGw $IncludeAllGw
     if ($script:G.Nodes.Count -eq 0) { throw 'Nothing to draw.' }
@@ -2238,6 +2249,11 @@ function Invoke-DiagramBuild {
         $pdfPath = [System.IO.Path]::ChangeExtension($OutFile, '.pdf')
         $files.Add((Write-WithLockFallback $pdfPath {
                     param($target) $null = Write-DiagramPdf -Path $target -Layout $layout -DiagramTitle $DiagramTitle -ConfName $script:ConfName }))
+    }
+    if ($MakeMd) {
+        $mdPath = [System.IO.Path]::ChangeExtension($OutFile, '.md')
+        $files.Add((Write-WithLockFallback $mdPath {
+                    param($target) $null = Write-DiagramMd -Path $target -Layout $layout -DiagramTitle $DiagramTitle -ConfName $script:ConfName }))
     }
     if ($MakeVideo) {
         $videoPath = [System.IO.Path]::ChangeExtension($OutFile, '.mp4')
@@ -2596,6 +2612,65 @@ function Write-DiagramVideo {
 }
 
 # =========================================================================== #
+# 5 ter. Markdown report (.md)
+# =========================================================================== #
+
+function Get-MdEsc {
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    return ($Text -replace '([\\`\[\]])', '\$1')
+}
+
+function Write-DiagramMd {
+    # the same content as the diagram, in text form: an overview table, then one section per root
+    # vserver with the traffic paths as a tree (same graph and node styles as the .vsdx / PDF writers)
+    param([string]$Path, $Layout, [string]$DiagramTitle, [string]$ConfName)
+    $nodes = $script:G.Nodes
+    $pos = $Layout.Pos
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('# ' + (Get-MdEsc $DiagramTitle))
+    [void]$sb.AppendLine()
+    [void]$sb.AppendLine(('Source: `{0}` - {1} boxes, {2} links' -f $ConfName, $nodes.Count, $script:G.Edges.Count))
+    [void]$sb.AppendLine()
+
+    $heads = Get-ColumnHeaders
+    $perCol = @{}
+    foreach ($n in $nodes.Values) { $perCol[$n.Col] = 1 + $perCol[$n.Col] }
+    [void]$sb.AppendLine('| Column | Boxes |')
+    [void]$sb.AppendLine('|---|---:|')
+    foreach ($col in @($perCol.Keys | Sort-Object)) {
+        [void]$sb.AppendLine(('| {0} | {1} |' -f $heads[$col], $perCol[$col]))
+    }
+
+    $hasIn = @{}
+    foreach ($e in $script:G.Edges) { $hasIn[[string]$e.B] = $true }
+    $roots = @($nodes.Keys | Where-Object { -not $hasIn.ContainsKey([string]$_) } |
+        Sort-Object { $pos[$_].Col }, { $pos[$_].Y }, { $pos[$_].X })
+    $visited = @{}
+    $walk = {
+        param([string]$Id, [int]$Depth)
+        if ($visited.ContainsKey($Id) -or $Depth -gt 24) { return }
+        $visited[$Id] = $true
+        $n = $nodes[$Id]
+        $st = Get-NodeStyle $n
+        $line = ('{0}- **{1}**' -f ('  ' * $Depth), (Get-MdEsc $n.Title))
+        $details = @($st.Lines | ForEach-Object { Get-MdEsc ([string]$_) }) -join ' - '
+        if ($details) { $line += " - $details" }
+        [void]$sb.AppendLine($line)
+        foreach ($s in @($script:G.Succ[$Id])) { & $walk $s ($Depth + 1) }
+    }
+    foreach ($r in $roots) {
+        $n = $nodes[$r]
+        [void]$sb.AppendLine()
+        [void]$sb.AppendLine(('## ' + (Get-MdEsc $n.Title)))
+        [void]$sb.AppendLine()
+        $visited = @{}
+        & $walk $r 0
+    }
+    [System.IO.File]::WriteAllText($Path, $sb.ToString())
+}
+
+# =========================================================================== #
 # 6. GUI (Windows Forms): list every CS and LB vserver, click one -> its .vsdx
 # =========================================================================== #
 
@@ -2750,8 +2825,8 @@ function Invoke-GuiGenerate {
         if (-not (Test-Path -LiteralPath $outDir -PathType Container)) { $null = New-Item -ItemType Directory -Path $outDir -Force }
         $details = [bool]$ui.ChkDetails.Checked
         $makeVsdx = [bool]$ui.ChkVsdx.Checked; $makePdf = [bool]$ui.ChkPdf.Checked
-        $makeVideo = [bool]$ui.ChkVideo.Checked
-        if (-not $makeVsdx -and -not $makePdf -and -not $makeVideo) { Set-GuiStatus 'Tick at least one output: Visio (.vsdx), PDF and / or video (MP4).'; return }
+        $makeVideo = [bool]$ui.ChkVideo.Checked; $makeMd = [bool]$ui.ChkMd.Checked
+        if (-not $makeVsdx -and -not $makePdf -and -not $makeVideo -and -not $makeMd) { Set-GuiStatus 'Tick at least one output: Visio (.vsdx), PDF, Markdown (.md) and / or video (MP4).'; return }
         $base = [System.IO.Path]::GetFileNameWithoutExtension($script:ConfName)
         $created = New-Object System.Collections.Generic.List[string]
 
@@ -2762,7 +2837,7 @@ function Invoke-GuiGenerate {
             $file = Join-Path $outDir ('{0}_selection_{1}.vsdx' -f $base, (Get-Date).ToString('yyyyMMdd_HHmmss', $Inv))
             foreach ($f in (Invoke-DiagramBuild -CsFilter $csNames -IncludeAll $false -LbFilter $lbNames -SkipCs ($csNames.Count -eq 0) `
                         -DiagramTitle 'Citrix NetScaler - selected virtual servers' -OutFile $file -Details $details -MakeVsdx $makeVsdx -MakePdf $makePdf `
-                        -GwFilter $gwNames -MakeVideo $makeVideo)) { $created.Add($f) }
+                        -GwFilter $gwNames -MakeVideo $makeVideo -MakeMd $makeMd)) { $created.Add($f) }
         }
         else {
             foreach ($d in $sel) {
@@ -2773,7 +2848,7 @@ function Invoke-GuiGenerate {
                 $file = Join-Path $outDir ('{0}_{1}_{2}.vsdx' -f $base, $d.Type, (Get-SafeName $d.Name))
                 foreach ($f in (Invoke-DiagramBuild -CsFilter $csNames -IncludeAll $false -LbFilter $lbNames -SkipCs ($csNames.Count -eq 0) `
                             -DiagramTitle $ttl -OutFile $file -Details $details -MakeVsdx $makeVsdx -MakePdf $makePdf `
-                            -GwFilter $gwNames -MakeVideo $makeVideo)) { $created.Add($f) }
+                            -GwFilter $gwNames -MakeVideo $makeVideo -MakeMd $makeMd)) { $created.Add($f) }
             }
         }
         $ui.LastDir = $outDir
@@ -2847,8 +2922,9 @@ function Show-Gui {
     $ui.ChkOpen = New-Ctl 'CheckBox' @{ Text = 'Open after creation'; AutoSize = $true; Checked = $false }
     $ui.ChkVsdx = New-Ctl 'CheckBox' @{ Text = 'Create Visio file (.vsdx)'; AutoSize = $true; Checked = $InitialVsdx }
     $ui.ChkPdf = New-Ctl 'CheckBox' @{ Text = 'Create PDF'; AutoSize = $true; Checked = $InitialPdf }
+    $ui.ChkMd = New-Ctl 'CheckBox' @{ Text = 'Create Markdown report (.md)'; AutoSize = $true; Checked = $false }
     $ui.ChkVideo = New-Ctl 'CheckBox' @{ Text = 'Create video (MP4, ffmpeg)'; AutoSize = $true; Checked = $false }
-    $opts.Controls.Add($ui.ChkVsdx); $opts.Controls.Add($ui.ChkPdf); $opts.Controls.Add($ui.ChkVideo); $opts.Controls.Add($ui.ChkOpen)
+    $opts.Controls.Add($ui.ChkVsdx); $opts.Controls.Add($ui.ChkPdf); $opts.Controls.Add($ui.ChkMd); $opts.Controls.Add($ui.ChkVideo); $opts.Controls.Add($ui.ChkOpen)
     $opts.Controls.Add($ui.ChkClick); $opts.Controls.Add($ui.ChkDetails)
     $hdr.Controls.Add($opts, 0, 3)
     $hdr.SetColumnSpan($opts, 4)
@@ -2999,13 +3075,15 @@ elseif (-not [System.IO.Path]::IsPathRooted($OutputPath)) {
 $makePdf = [bool]($Pdf -or $PdfOnly)
 $makeVsdx = -not [bool]$PdfOnly
 $makeVideo = [bool]$Video
+$makeMd = [bool]$Md
 if ($OutputPath -match '\.pdf$') { $makePdf = $true; $makeVsdx = $false }
 if ($OutputPath -match '\.mp4$') { $makeVideo = $true; $makeVsdx = $false; $makePdf = $false }
+if ($OutputPath -match '\.md$') { $makeMd = $true; $makeVsdx = $false; $makePdf = $false; $makeVideo = $false }
 $drawAllLb = ([bool]$All) -or ([bool]$LbOnly -and -not $LbVserver)
 $drawAllGw = [bool]$GwOnly -and -not $GwVserver
 $written = Invoke-DiagramBuild -CsFilter $CsVserver -IncludeAll $drawAllLb -LbFilter $LbVserver -SkipCs ([bool]($LbOnly -or $GwOnly)) `
     -DiagramTitle $Title -OutFile $OutputPath -Details ([bool]$LbDetails) -MakeVsdx $makeVsdx -MakePdf $makePdf `
-    -GwFilter $GwVserver -IncludeAllGw $drawAllGw -MakeVideo $makeVideo
+    -GwFilter $GwVserver -IncludeAllGw $drawAllGw -MakeVideo $makeVideo -MakeMd $makeMd
 
 # number of distinct nodes per kind, counted in one pass over the graph
 $kindTitles = @{}

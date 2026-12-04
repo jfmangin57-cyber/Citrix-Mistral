@@ -64,6 +64,7 @@ Second script autonome : construit un diagramme **Visio (.vsdx)** et/ou **PDF** 
 ```
 
 - **Visite animée (`-Video`)** : produit aussi un **MP4 16:9** — la caméra part de la page complète, puis se déplace de boîte en boîte le long du chemin de trafic principal (vserver CS → politique → LB vserver → service / group → serveur back-end, plus le vserver de backup) avant de dézoomer. Nécessite Windows et `ffmpeg` dans le PATH ; sans eux, un avertissement est affiché et les autres sorties sont quand même créées.
+- **Rapport Markdown (`-Md` ou `-OutputPath *.md`)** : le même contenu que le diagramme sous forme de texte — un tableau récapitulatif, puis une section par vserver CS / Gateway / LB avec les chemins de trafic en arbre (politiques, LB, services, serveurs back-end, états).
 
 ### Démo animée
 
