@@ -43,3 +43,31 @@ Paramètres :
 - `-Gui` : force l'interface graphique
 
 Compatible **Windows PowerShell 5.1** et **PowerShell 7+**. Aucun module externe requis.
+
+---
+
+# New-CitrixInfrastructureSchema.ps1
+
+Assistant PowerShell (mode **GUI par défaut**) qui génère un schéma interactif d'infrastructure Citrix CVAD au format HTML :
+
+1. **Étape 1** : sélection des briques — nombre de Delivery Controllers, StoreFront, NetScaler DMZ / LAN, PVS, WEM, Session Recording, serveurs SQL, serveurs de fichiers FSLogix, et emplacement du serveur de licences (Citrix LAS + RDS CAL + KMS sur le même serveur ou non).
+2. **Étape 2** : revue dynamique des boîtes générées — hostname / IP pour chaque serveur, **NSIP / SNIP / VIP** pour les NetScaler, **port TCP (défaut 1433) et nom d'instance** pour les SQL.
+3. **Génération** : page HTML autonome interactive (zones, cartes par appliance, badges de flux cliquables, filtres de trafic, matrice de ports pare-feu / base de données).
+
+## Utilisation
+
+### Interface graphique (par défaut)
+
+```powershell
+.\New-CitrixInfrastructureSchema.ps1
+```
+
+### Ligne de commande
+
+```powershell
+.\New-CitrixInfrastructureSchema.ps1 -NoGui -DeliveryControllers 4 -StoreFrontServers 2 -NetScalerDmz 2 -NetScalerLan 2 -PvsServers 4 -WemServers 1 -RecordingServers 1 -SqlServers 2 -FileServers 2 -OutFile C:\out\schema.html
+```
+
+Paramètres : `-DeliveryControllers`, `-StoreFrontServers`, `-NetScalerDmz`, `-NetScalerLan`, `-LicenseSplit` (RDS CAL / KMS séparés), `-PvsServers`, `-WemServers`, `-RecordingServers`, `-SqlServers`, `-FileServers`, `-BaseIp`, `-OutFile`, `-NoGui`.
+
+Compatible **Windows PowerShell 5.1** (GUI WinForms) et **PowerShell 7+** (mode `-NoGui`). Aucun module externe requis.
