@@ -1069,28 +1069,55 @@ function anchor(id, side) {
 }
 
 const STANDOFF = 5;
-function standoff(a) {
-    if (a.side === 'l') return { x: a.x - STANDOFF, y: a.y, zone: a.zone, side: a.side };
-    if (a.side === 'r') return { x: a.x + STANDOFF, y: a.y, zone: a.zone, side: a.side };
-    if (a.side === 't') return { x: a.x, y: a.y - STANDOFF, zone: a.zone, side: a.side };
-    return { x: a.x, y: a.y + STANDOFF, zone: a.zone, side: a.side };
+function standoff(a, d) {
+    const off = d || STANDOFF;
+    if (a.side === 'l') return { x: a.x - off, y: a.y, zone: a.zone, side: a.side };
+    if (a.side === 'r') return { x: a.x + off, y: a.y, zone: a.zone, side: a.side };
+    if (a.side === 't') return { x: a.x, y: a.y - off, zone: a.zone, side: a.side };
+    return { x: a.x, y: a.y + off, zone: a.zone, side: a.side };
+}
+
+let gutterUse = {};
+function nextGutterX(edgeX, dir) {
+    const k = Math.round(edgeX) * (dir > 0 ? 1 : -1);
+    gutterUse[k] = (gutterUse[k] || 0) + 1;
+    const off = Math.min((gutterUse[k] - 1) * 7, 20);
+    return edgeX + dir * (11 + off);
 }
 
 function edgePath(cn) {
-    const a0 = anchor(cn.from, cn.fromSide), b0 = anchor(cn.to, cn.toSide);
-    const a = standoff(a0), b = standoff(b0);
-    if (a.zone === b.zone) {
-        if (cn.fromSide === 'b' || cn.toSide === 't') {
-            return { d: 'M ' + a.x + ' ' + a.y + ' L ' + b.x + ' ' + b.y, a: a0, b: b0, midX: a0.x, straight: true };
-        }
-        const right = cn.fromSide === 'r';
-        const zx = right ? a.zone.x + a.zone.w + 17 : a.zone.x - 17;
-        return { d: 'M ' + a.x + ' ' + a.y + ' L ' + zx + ' ' + a.y + ' L ' + zx + ' ' + b.y + ' L ' + b.x + ' ' + b.y,
-                 a: a0, b: b0, midX: zx, straight: false };
+    if (cn._e) return cn._e;
+    const fromNode = nodes[cn.from], toNode = nodes[cn.to];
+    let fromSide = cn.fromSide, toSide = cn.toSide;
+    const sameZone = fromNode.zone === toNode.zone;
+    if (!sameZone) {
+        const l2r = fromNode.zone.x < toNode.zone.x;
+        fromSide = l2r ? 'r' : 'l';
+        toSide = l2r ? 'l' : 'r';
+    } else if (fromSide === 'b' || toSide === 't') {
+        const aT = anchor(cn.from, 'b'), bT = anchor(cn.to, 't');
+        if (bT.y - aT.y > 26) { fromSide = 'r'; toSide = 'r'; }
+    } else {
+        toSide = fromSide;
     }
-    const mx = Math.round((a0.x + b0.x) / 2);
-    return { d: 'M ' + a.x + ' ' + a.y + ' L ' + mx + ' ' + a.y + ' L ' + mx + ' ' + b.y + ' L ' + b.x + ' ' + b.y,
-             a: a0, b: b0, midX: mx, straight: false };
+    const a0 = anchor(cn.from, fromSide), b0 = anchor(cn.to, toSide);
+    if (sameZone && fromSide === 'b') {
+        const a = standoff(a0, 2), b = standoff(b0, 2);
+        cn._e = { d: 'M ' + a.x + ' ' + a.y + ' L ' + b.x + ' ' + b.y, a: a0, b: b0, midX: a0.x, straight: true };
+        return cn._e;
+    }
+    const a = standoff(a0), b = standoff(b0);
+    let mx;
+    if (sameZone) {
+        const right = fromSide === 'r';
+        mx = right ? nextGutterX(a0.zone.x + a0.zone.w, 1) : nextGutterX(a0.zone.x, -1);
+    } else {
+        const l2r = a0.zone.x < b0.zone.x;
+        mx = l2r ? nextGutterX(b0.zone.x, -1) : nextGutterX(b0.zone.x + b0.zone.w, 1);
+    }
+    cn._e = { d: 'M ' + a.x + ' ' + a.y + ' L ' + mx + ' ' + a.y + ' L ' + mx + ' ' + b.y + ' L ' + b.x + ' ' + b.y,
+              a: a0, b: b0, midX: mx, straight: false };
+    return cn._e;
 }
 
 function connGroupAttr(cn) {
@@ -1106,23 +1133,58 @@ function connPathSVG(cn) {
         '</g>';
 }
 
+function rectsIntersect(r1, r2) {
+    return r1.x < r2.x + r2.w && r1.x + r1.w > r2.x && r1.y < r2.y + r2.h && r1.y + r1.h > r2.y;
+}
+
+let placedBadges = [];
+function placeBadge(e, w, h, straight) {
+    const cardRects = [];
+    zones.forEach(z => { if (!z.skip) z.nodes.forEach(n => cardRects.push({ x: n.x, y: n.y, w: n.w, h: n.h })); });
+    const my = Math.round((e.a.y + e.b.y) / 2);
+    const cands = [];
+    if (straight) {
+        cands.push([e.midX + 12, my - h / 2], [e.midX - w - 12, my - h / 2]);
+    } else {
+        cands.push([e.midX + 10, my - h / 2], [e.midX - w - 10, my - h / 2]);
+        cands.push([e.midX + 10, e.a.y - h - 8], [e.midX + 10, e.b.y + 8]);
+        cands.push([e.midX - w - 10, e.a.y - h - 8], [e.midX - w - 10, e.b.y + 8]);
+    }
+    cands.push([e.a.x + 8, e.a.y + 10], [e.a.x + 8, e.a.y - h - 10]);
+    cands.push([e.b.x - w - 8, e.b.y + 10], [e.b.x - w - 8, e.b.y - h - 10]);
+    cands.push([e.b.x + 8, e.b.y + 10], [e.b.x + 8, e.b.y - h - 10]);
+    const clamp = r => ({ x: Math.max(6, Math.min(r.x, svgW - w - 6)), y: Math.max(28, Math.min(r.y, svgH - h - 6)), w: w, h: h });
+    const free = r => !cardRects.some(c => rectsIntersect(r, c)) && !placedBadges.some(c => rectsIntersect(r, c));
+    for (const c of cands) {
+        const r = clamp({ x: c[0], y: c[1] });
+        if (free(r)) { placedBadges.push(r); return r; }
+    }
+    const ix = Math.round(e.midX), iy = my;
+    const grid = [];
+    for (let gx = 6; gx < svgW - w - 6; gx += 22) {
+        for (let gy = 28; gy < svgH - h - 6; gy += 14) {
+            const cx = gx + w / 2, cy = gy + h / 2;
+            grid.push([Math.abs(cx - ix) + Math.abs(cy - iy) * 2, gx, gy]);
+        }
+    }
+    grid.sort((p, q) => p[0] - q[0]);
+    for (const g of grid) {
+        const r = { x: g[1], y: g[2], w: w, h: h };
+        if (free(r)) { placedBadges.push(r); return r; }
+    }
+    const r = clamp({ x: e.midX + 10, y: my - h / 2 });
+    placedBadges.push(r);
+    return r;
+}
+
 function connBadgeSVG(cn) {
     const e = edgePath(cn);
     const c = CATS[cn.cat].color;
-    const w = Math.min(175, Math.max(70, Math.max.apply(null, cn.lines.map(l => l.t.length)) * 5.3 + 18));
+    const w = Math.min(150, Math.max(70, Math.max.apply(null, cn.lines.map(l => l.t.length)) * 5.0 + 16));
     const h = cn.lines.length * 12 + 22;
-    let bx, by;
-    const midY = Math.round((e.a.y + e.b.y) / 2);
-    if (e.straight) { bx = e.midX + 12; by = midY - Math.round(h / 2); }
-    else {
-        bx = e.midX + 10;
-        if (bx + w > svgW - 8) bx = e.midX - w - 10;
-        by = midY - Math.round(h / 2);
-    }
-    bx = Math.max(8, Math.min(bx, svgW - w - 8));
-    by = Math.max(30, Math.min(by, svgH - h - 8));
+    const pos = placeBadge(e, w, h, e.straight);
     let s = '<g ' + connGroupAttr(cn) + '>';
-    s += '<g class="conn-badge" transform="translate(' + bx + ',' + by + ')" onclick="selectConnection(\'' + cn.id + '\')">';
+    s += '<g class="conn-badge" transform="translate(' + pos.x + ',' + pos.y + ')" onclick="selectConnection(\'' + cn.id + '\')">';
     s += '<rect width="' + w + '" height="' + h + '" rx="6" fill="#ffffff" stroke="' + c + '" stroke-width="1.5"/>';
     s += '<text x="' + (w / 2) + '" y="13" text-anchor="middle" font-size="8.4" font-weight="700" fill="' + c + '">' + esc(cn.title) + '</text>';
     cn.lines.forEach((l, i) => {
@@ -1134,6 +1196,8 @@ function connBadgeSVG(cn) {
 
 function render() {
     layout();
+    placedBadges = [];
+    gutterUse = {};
     let s = '<defs>';
     s += '<filter id="card-shadow" x="-5%" y="-5%" width="110%" height="110%">' +
          '<feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.07"/></filter>';
