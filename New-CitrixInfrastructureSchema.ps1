@@ -1023,9 +1023,9 @@ function layout() {
         z.nodes.forEach(n => { n.w = 238; n.x = z.x + 12; n.y = y; measure(n); y += n.h + 14; });
         z.bottom = y - 14;
         maxBottom = Math.max(maxBottom, z.bottom);
-        x += z.w + 18;
+        x += z.w + 34;
     });
-    svgW = x - 18 + 20;
+    svgW = x - 34 + 20;
     svgH = maxBottom + 16;
 }
 
@@ -1062,36 +1062,58 @@ function cardSVG(n) {
 function anchor(id, side) {
     const n = nodes[id];
     const cy = n.y + n.h / 2;
-    if (side === 'l') return { x: n.x, y: cy, zone: n.zone };
-    if (side === 't') return { x: n.x + n.w / 2, y: n.y, zone: n.zone };
-    if (side === 'b') return { x: n.x + n.w / 2, y: n.y + n.h, zone: n.zone };
-    return { x: n.x + n.w, y: cy, zone: n.zone };
+    if (side === 'l') return { x: n.x, y: cy, zone: n.zone, side: 'l' };
+    if (side === 't') return { x: n.x + n.w / 2, y: n.y, zone: n.zone, side: 't' };
+    if (side === 'b') return { x: n.x + n.w / 2, y: n.y + n.h, zone: n.zone, side: 'b' };
+    return { x: n.x + n.w, y: cy, zone: n.zone, side: 'r' };
+}
+
+const STANDOFF = 5;
+function standoff(a) {
+    if (a.side === 'l') return { x: a.x - STANDOFF, y: a.y, zone: a.zone, side: a.side };
+    if (a.side === 'r') return { x: a.x + STANDOFF, y: a.y, zone: a.zone, side: a.side };
+    if (a.side === 't') return { x: a.x, y: a.y - STANDOFF, zone: a.zone, side: a.side };
+    return { x: a.x, y: a.y + STANDOFF, zone: a.zone, side: a.side };
 }
 
 function edgePath(cn) {
-    const a = anchor(cn.from, cn.fromSide), b = anchor(cn.to, cn.toSide);
+    const a0 = anchor(cn.from, cn.fromSide), b0 = anchor(cn.to, cn.toSide);
+    const a = standoff(a0), b = standoff(b0);
     if (a.zone === b.zone) {
         if (cn.fromSide === 'b' || cn.toSide === 't') {
-            return { d: 'M ' + a.x + ' ' + a.y + ' L ' + b.x + ' ' + b.y, a: a, b: b, straight: true };
+            return { d: 'M ' + a.x + ' ' + a.y + ' L ' + b.x + ' ' + b.y, a: a0, b: b0, midX: a0.x, straight: true };
         }
         const right = cn.fromSide === 'r';
-        const zx = right ? a.zone.x + a.zone.w + 18 : a.zone.x - 18;
+        const zx = right ? a.zone.x + a.zone.w + 17 : a.zone.x - 17;
         return { d: 'M ' + a.x + ' ' + a.y + ' L ' + zx + ' ' + a.y + ' L ' + zx + ' ' + b.y + ' L ' + b.x + ' ' + b.y,
-                 a: a, b: b, midX: zx, straight: false };
+                 a: a0, b: b0, midX: zx, straight: false };
     }
-    const mx = Math.round((a.x + b.x) / 2);
+    const mx = Math.round((a0.x + b0.x) / 2);
     return { d: 'M ' + a.x + ' ' + a.y + ' L ' + mx + ' ' + a.y + ' L ' + mx + ' ' + b.y + ' L ' + b.x + ' ' + b.y,
-             a: a, b: b, midX: mx, straight: false };
+             a: a0, b: b0, midX: mx, straight: false };
 }
 
-function drawConn(cn) {
+function connGroupAttr(cn) {
+    return 'class="conn-group" data-cat="' + cn.cat + '" data-id="' + cn.id + '"';
+}
+
+function connPathSVG(cn) {
+    const e = edgePath(cn);
+    const c = CATS[cn.cat].color;
+    const markers = (cn.bidir ? 'marker-start="url(#arrow-' + cn.cat + ')" ' : '') + 'marker-end="url(#arrow-' + cn.cat + ')"';
+    return '<g ' + connGroupAttr(cn) + '>' +
+        '<path d="' + e.d + '" stroke="' + c + '" stroke-width="2.4" fill="none" ' + markers + ' class="conn-line" onclick="selectConnection(\'' + cn.id + '\')"/>' +
+        '</g>';
+}
+
+function connBadgeSVG(cn) {
     const e = edgePath(cn);
     const c = CATS[cn.cat].color;
     const w = Math.min(175, Math.max(70, Math.max.apply(null, cn.lines.map(l => l.t.length)) * 5.3 + 18));
     const h = cn.lines.length * 12 + 22;
     let bx, by;
     const midY = Math.round((e.a.y + e.b.y) / 2);
-    if (e.straight) { bx = e.a.x + 12; by = midY - Math.round(h / 2); }
+    if (e.straight) { bx = e.midX + 12; by = midY - Math.round(h / 2); }
     else {
         bx = e.midX + 10;
         if (bx + w > svgW - 8) bx = e.midX - w - 10;
@@ -1099,9 +1121,7 @@ function drawConn(cn) {
     }
     bx = Math.max(8, Math.min(bx, svgW - w - 8));
     by = Math.max(30, Math.min(by, svgH - h - 8));
-    const markers = (cn.bidir ? 'marker-start="url(#arrow-' + cn.cat + ')" ' : '') + 'marker-end="url(#arrow-' + cn.cat + ')"';
-    let s = '<g class="conn-group" data-cat="' + cn.cat + '" data-id="' + cn.id + '">';
-    s += '<path d="' + e.d + '" stroke="' + c + '" stroke-width="2.4" fill="none" ' + markers + ' class="conn-line" onclick="selectConnection(\'' + cn.id + '\')"/>';
+    let s = '<g ' + connGroupAttr(cn) + '>';
     s += '<g class="conn-badge" transform="translate(' + bx + ',' + by + ')" onclick="selectConnection(\'' + cn.id + '\')">';
     s += '<rect width="' + w + '" height="' + h + '" rx="6" fill="#ffffff" stroke="' + c + '" stroke-width="1.5"/>';
     s += '<text x="' + (w / 2) + '" y="13" text-anchor="middle" font-size="8.4" font-weight="700" fill="' + c + '">' + esc(cn.title) + '</text>';
@@ -1129,8 +1149,9 @@ function render() {
         s += '<text x="' + (z.x + 14) + '" y="44" font-size="10.5" font-weight="700" fill="' + z.c.text + '" letter-spacing="0.05em">' + esc(z.title) + '</text>';
     });
 
+    conns.forEach(cn => { s += connPathSVG(cn); });
     zones.forEach(z => { if (!z.skip) z.nodes.forEach(n => { s += cardSVG(n); }); });
-    conns.forEach(cn => { s += drawConn(cn); });
+    conns.forEach(cn => { s += connBadgeSVG(cn); });
 
     const svg = document.getElementById('architecture-svg');
     svg.setAttribute('viewBox', '0 0 ' + svgW + ' ' + svgH);
